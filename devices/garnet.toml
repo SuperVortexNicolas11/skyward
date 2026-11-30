@@ -111,7 +111,6 @@ recovery = "cfcc4a3bcb2432979f476d3bb443032327bd24545076be945a531f3165bb49b8"
  modules = ["qca_cld3_adrastea"]
 
 writes = [
-     { path = "/sys/kernel/icnss/wpss_boot", value = "1" },
      { path = "/sys/kernel/cnss/fs_ready", value = "1" },
   ]
  firmware = [
