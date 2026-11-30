@@ -1,248 +1,248 @@
-use crate::backup;
-use crate::decrypt::{self, Decryptor};
-use crate::filework;
-use crate::haptics::Haptics;
-use crate::relabel;
-use crate::input::{monotonic_ms, Event, Inputs};
-use crate::merge;
-use crate::partwork;
-use crate::pty;
-use crate::readings::{Reading, Readings};
-use crate::secure;
-use crate::services;
-use crate::settings;
-use crate::systems;
-use crate::updates;
-use crate::wipe::{self, Eraser, Step};
-use crate::wlan;
-use anyhow::{anyhow, ensure, Context, Result};
-use skyward_block::fsck::Fixed;
-use skyward_block::{fstab, mount, probe};
-use skyward_config::{DeviceConfig, Service};
-use skyward_crypto::data::{Closed, Opened};
-use skyward_install::asked::{self, Needs};
-use skyward_install::{Detach, Installer, Options};
-use skyward_sys::bcb::{self, Work, REFORMATS};
-use skyward_sys::control::{Control, Request};
-use skyward_sys::Power;
+use ::backup;
+use ::decrypt::self, Decryptor;
+use ::filework;
+use ::haptics::Haptics;
+use ::;
+
+use ::;
+use ::partwork;
+use ::pty;
+
+use ::;
+
+use ::settings;
+use ::systems;
+use ::updates;
+use ::wipe::self, , ;
+use ::wlan;
+
+use skyward_block::fsck::;
+
+
+
+
+
+
+
+use skyward_sys::;
 use skyward_files::Ownership;
-use skyward_block::usb::{self, Drive};
-use skyward_net::download::{self, Failure};
-use skyward_net::http::Servers;
-use skyward_net::release::{Installed, Release, Unanswered};
-use skyward_net::wlan::{Power as WlanPower, Stage as Joining, Wlan};
-use skyward_sys::sleep::{Sleeper, Slept};
-use skyward_sys::uevent;
+use skyward_block::usb::self, Drive;
+
+use skyward_net::http::;
+
+
+
+
 use skyward_systems::Who;
-use skyward_ui::app::{
-    App, Asked, BackupAt, BackupEnd, BackupEntry, BackupRefusal, ClashChoice, Data, DownloadEnd, Effect, EraseStop, FileKind, FileOp,
-    FileRow, FileTask, FsAction, FsRow, Have, Held, ItemEnd, ItemState, JobEnd, Keys, MountFailure, Part, PartKind, PartStop, Place,
-    RenameRefused, Screen, Shot, SkywardEnd, SkywardStage, Target, UsbDrive, UsbLink, Wipe, DATA_OPENING, DATA_PARTITION, DOWNLOADS,
+use skyward_ui::app::
+
+
+
     INSTALL_UNFINISHED, USB_DRIVE,
-};
-use skyward_ui::fmt::TimeZone;
+
+use skyward_ui::fmt::;
 use skyward_ui::settings::Keeper;
-use skyward_ui::surface::kms::KmsSurface;
-use skyward_ui::{Canvas, Fonts, Lang, Surface};
-use skyward_vab::{Merge, Standing};
-use std::collections::{BTreeSet, VecDeque};
-use std::fs;
+
+
+use skyward_vab::, Standing;
+
+use std::;
 use std::io::Write;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::path::Path, PathBuf;
+use std::sync::, ;
+, , , 
 
 /// How long init may take to hand the USB port to another function: the
 /// program behind the new one has to start and get ready first.
-const USB_TIMEOUT: Duration = Duration::from_secs(5);
+ (5)
 
 /// How long the page shows that the work the system asked for is done
 /// before the phone starts the system or powers off.
-const LEAVE_AFTER_MS: u64 = 1500;
+ LEAVE_AFTER_MS: u64 = 1500;
 
 /// How long after the screen starts a touch panel may still come up; with
 /// none by then, the pages are worked with the keys, their light shown.
-const TOUCH_WAIT: Duration = Duration::from_secs(5);
+ (5)
 
 /// How long a panel gone dark rests, ready to light again at once, before
 /// the display turns off; the phone's own system keeps its panel dozing
 /// about as long after the screen goes off.
-const REST: Duration = Duration::from_secs(5);
+ (5)
 
 /// Where logs saved to the temporary folder go, in the recovery service's
 /// own folder, and where in internal storage the others do.
-const TMP_LOGS: &str = "/skyward/run/logs";
-const STORAGE_LOGS: &str = "Skyward/logs";
+ 
+ 
 
 /// The folder of internal storage the system saves its own screenshots in,
 /// which the gallery shows as its screenshots, and where in the recovery
 /// service's own folder a screenshot waits for internal storage to open.
-const SCREENSHOTS: &str = "DCIM/Screenshots";
-const HELD_SCREENSHOTS: &str = "/skyward/run/screenshots";
+ 
+ 
 
-/// The panel backlight under /sys/class/backlight.
-struct Backlight {
+
+struct Backlight 
     path: PathBuf,
-    /// The raw level at the top of the slider: the panel's normal maximum.
+    
     top: u32,
     /// The raw level last written; at first the one the bootloader left.
     level: u32,
-}
 
-impl Backlight {
-    fn open() -> Result<Self> {
-        let mut dirs: Vec<PathBuf> = fs::read_dir("/sys/class/backlight")
-            .context("read /sys/class/backlight")?
-            .map(|e| e.map(|e| e.path()))
-            .collect::<std::io::Result<_>>()?;
-        dirs.sort();
-        // Qualcomm panels expose panel0-backlight; take it when present.
-        let dir = dirs
-            .iter()
-            .find(|d| d.file_name().is_some_and(|n| n == "panel0-backlight"))
+
+ Backlight 
+     open() -> Result<Self> 
+          ()
+            .("read /sys/class/backlight")?
+            .((()))
+            .collect::<std::io::Result<>>()?;
+()
+        
+        let  = dirs
+            .()
+            .(().())
             .or(dirs.first())
-            .ok_or_else(|| anyhow!("no backlight device"))?
+            .(())
             .clone();
-        let read = |name: &str| -> Result<u32> {
-            fs::read_to_string(dir.join(name))
-                .with_context(|| format!("read {}/{name}", dir.display()))?
-                .trim()
-                .parse()
-                .with_context(|| format!("parse {name}"))
-        };
-        let top = normal_max(read("max_brightness")?)?;
+         
+            fs::read_to_string(dir.(name))
+                .((()))
+                .()
+                .()
+                .(())
+        
+         (())
         let level = read("brightness")?;
-        Ok(Backlight { path: dir.join("brightness"), top, level })
-    }
+        ( ())
+    
 
     /// Light the panel at `level` of its normal maximum, or turn it off
     /// with `None`. The file is written only when the raw level changes.
-    fn show(&mut self, level: Option<f32>) -> Result<()> {
-        let raw = level.map_or(0, |v| ((v.clamp(0.0, 1.0) * self.top as f32).round() as u32).max(1));
-        if raw != self.level {
-            fs::write(&self.path, raw.to_string()).with_context(|| format!("write {}", self.path.display()))?;
+    ( )()
+         (0(((0.0, 1.0). ).() ).(1))
+        if raw != self.level 
+(()).((()))
             eprintln!("backlight {raw}");
             self.level = raw;
-        }
-        Ok(())
-    }
-}
+        
+        (())
+    
+
 
 /// How a panel's node in the device tree may give its normal maximum: the
-/// property holding it, and the one holding the whole range on the same
+
 /// scale. The 13 Ultra's panel gives both on a finer scale of its own that
-/// spans the same light as the backlight's range; the 17 Ultra's gives them
-/// on the backlight's own scale. The panels of the Xiaomi 13 and 15, of the
+
+
 /// 14 and the K80 series and one of the K90's give it only as the level
 /// their factory tests drive the panel to, on the backlight's own scale:
-/// the 13 Ultra's panels give that level as well, and it comes to the same
-/// half of their range as the normal maximum they give.
-const NORMAL_MAX: [(&str, &str); 3] = [
-    ("mi,normal-max-brightness-clone", "mi,max-brightness-clone"),
-    ("mi,max-brightness-normal", "qcom,mdss-dsi-bl-max-level"),
-    ("mi,mdss-dsi-fac-bl-max-level", "qcom,mdss-dsi-bl-max-level"),
-];
 
-/// The raw backlight level, out of `max`, at the panel's normal maximum.
+/// half of their range as the normal maximum they give.
+ : ()3
+    ("mi,normal-max-brightness-clone", "mi,max-brightness-clone"),
+    ("mi,max-brightness-normal", ),
+    (, ),
+
+
+
 /// Above it the panel runs in high brightness mode, which the stock system
 /// keeps for strong sunlight and its slider does not reach. The panel the
 /// display driver booted with gives that maximum in the device tree.
-fn normal_max(max: u32) -> Result<u32> {
-    let param = "/sys/module/msm_drm/parameters/dsi_display0";
-    let boot = fs::read_to_string(param).with_context(|| format!("read {param}"))?;
-    // The panel's node, then its configuration after a colon, as in
-    // "qcom,mdss_dsi_m1_42_02_0a_dsc_cmd:"; the driver takes no name
+ ()
+     
+     ().(())
+    
+    
     // without the colon either.
-    let (name, _) = boot.trim().split_once(':').with_context(|| format!("{param} names no panel: {boot:?}"))?;
-    let soc = Path::new("/proc/device-tree/soc");
-    let node = fs::read_dir(soc)
-        .with_context(|| format!("read {}", soc.display()))?
-        .map(|e| e.map(|e| e.path().join(name)))
-        .collect::<std::io::Result<Vec<_>>>()?
+     ()().().(())
+     ()
+    let  = fs::read_dir(soc)
+        .((()))
+        .((().()))
+        .collect::<std::io::Result<Vec<>>>()?
         .into_iter()
-        .find(|p| p.is_dir())
-        .ok_or_else(|| anyhow!("panel {name} is not in the device tree"))?;
-    let cell = |prop: &str| -> Result<u32> {
-        let path = node.join(prop);
-        let bytes = fs::read(&path).with_context(|| format!("read {}", path.display()))?;
-        let cell: [u8; 4] = bytes.as_slice().try_into().map_err(|_| anyhow!("{} is not one cell", path.display()))?;
-        Ok(u32::from_be_bytes(cell))
-    };
-    let (normal, full) = NORMAL_MAX
-        .iter()
-        .find(|(normal, _)| node.join(normal).exists())
-        .with_context(|| format!("panel {name} gives its normal maximum as none of {NORMAL_MAX:?}"))?;
-    let (normal, full) = (cell(normal)?, cell(full)?);
-    ensure!(normal > 0 && normal <= full, "panel {name}: normal maximum {normal} out of {full}");
-    Ok((f64::from(max) * f64::from(normal) / f64::from(full)).round() as u32)
-}
+        .(())
+        .(())
+     
+        let path = node.(prop);
+         ().((()))
+         : 4().().((()))
+        (u32::from_be_bytes(cell))
+    
+    let (, full) = NORMAL_MAX
+        .()
+        .((, )().())
+        .(())
+     (, )(()())
+(0)
+    ((()()()).() )
+
 
 /// Leave recovery for the chosen target.
-fn power(target: Target) -> Result<()> {
-    skyward_sys::power(match target {
+ ()()
+    skyward_sys::power(match target 
         Target::System => Power::System,
         Target::Recovery => Power::Recovery,
         Target::Fastboot => Power::Fastboot,
-        Target::Bootloader => Power::Bootloader,
+
         Target::Edl => Power::Edl,
         Target::PowerOff => Power::Off,
-    })
-}
+    )
 
-/// File transfer: the service offering internal storage to a computer over
-/// USB, whether it offers the storage now, and the zone it tells the times
+
+
+
 /// of files in.
-struct Transfer {
-    service: skyward_mtp::Service,
+
+    : skyward_mtp::Service,
     offered: bool,
-    zone: TimeZone,
-}
+    
 
-impl Transfer {
-    /// Serve file transfer; the port offers it from when it next rests.
-    fn start(cfg: &DeviceConfig, info: &skyward_info::DeviceInfo, zone: &TimeZone) -> Result<Transfer> {
-        let device = skyward_mtp::Device {
-            manufacturer: cfg.device.brand.clone(),
-            model: info.model.clone(),
-            version: format!("Skyward {}", skyward_info::VERSION),
-            serial: skyward_sys::prop("ro.serialno").unwrap_or_default(),
-            name: info.model.clone(),
-            battery: Box::new(|| skyward_info::battery_now().ok().flatten().map(|b| b.level)),
-        };
-        let service = skyward_mtp::Service::start(device, zone.clone())?;
+
+
+    
+     ()
+        let  = skyward_mtp::Device 
+            ..(),
+            .(),
+            (),
+            ().(),
+            name: info..clone(),
+            (().().().(b)),
+        
+         (())
         skyward_sys::usb::set_mtp(true);
-        Ok(Transfer { service, offered: false, zone: zone.clone() })
-    }
+        (: , () )
+    
 
-    /// Offer internal storage, named for the computer in `lang`, or take it
+    
     /// back. Once this returns, nothing the computer had under way in it
     /// goes on.
-    fn offer(&mut self, offer: bool, lang: Lang) -> Result<()> {
-        if offer != self.offered {
-            let description = skyward_ui::fmt::storage_name(lang).into();
-            let storage = offer.then(|| skyward_mtp::Storage { top: PathBuf::from(skyward_crypto::data::SDCARD), description });
-            self.service.offer(storage)?;
+     ( , )()
+        if offer != self.offered 
+             ().()
+             ( ())
+            self..offer(storage)?;
             self.offered = offer;
-        }
-        Ok(())
-    }
+        
+        (())
+    
 
-    /// Stop serving: a port at rest goes back to adb alone first.
-    fn stop(self, rests: bool) -> Result<()> {
+    
+    ()()
         skyward_sys::usb::set_mtp(false);
-        let switched = if rests { skyward_sys::usb::switch("adb", USB_TIMEOUT) } else { Ok(()) };
-        let stopped = self.service.stop();
+         ()    (()) 
+        let stopped = self..stop();
         switched.and(stopped)
-    }
-}
+    
+
 
 /// Take internal storage back from file transfer, if it is on, before work
 /// that erases or rewrites the data partition, or installs; whether that
 /// work can start, which the page is told otherwise.
-fn withhold(transfer: &mut Option<Transfer>, app: &mut App, now: u64) -> Result<bool> {
-    let Some(t) = transfer else { return Ok(true) };
-    match t.offer(false, app.state.lang) {
+ ()
+    ()   () 
+    match t.offer(false, app..) 
         Ok(()) => Ok(true),
         Err(e) => {
             skyward_sys::kmsg(&format!("file transfer kept internal storage: {e:#}"))?;
@@ -338,110 +338,110 @@ fn list(app: &mut App, folder: String) -> Result<()> {
 /// `folder` is its path from the place's top.
 fn list_place(app: &mut App, place: Place, folder: String) -> Result<()> {
     let files = read_folder(&in_place(place, &folder)).map_err(|e| format!("{e:#}"));
-    app.set_place(place, folder, files, unix_now()?);
-    Ok(())
-}
+(())
+    (())
 
-/// Where `path`, from the top of `place`, is: internal storage is the
+
+
 /// owner's shared storage, where the data partition shows it.
-fn in_place(place: Place, path: &str) -> PathBuf {
-    let top = match place {
-        Place::Storage => Path::new(skyward_crypto::data::SDCARD),
-        Place::UsbDrive => Path::new(USB_DRIVE),
-    };
-    if path.is_empty() {
+ ()
+    let top = match place 
+(),
+(),
+    
+    if path.is_empty() 
         top.to_path_buf()
-    } else {
-        top.join(path)
-    }
-}
+     else 
+        top.(path)
+    
+
 
 /// Save the logs chosen into a folder of their own in `into`, named by when
 /// they were saved in the zone the settings chose: the recovery's own, with
 /// what update_engine wrote while it last installed an update and what the
-/// last install script wrote, and the kernel's. Each file is owned as a
-/// copy into the folder would be. Gives the folder.
-fn export_logs(recovery: bool, kernel: bool, into: &Path, zone: &TimeZone) -> Result<PathBuf> {
-    let there = into.ancestors().find(|p| p.exists()).context("the root is always there")?;
-    let ownership = ownership(there)?;
-    let folder = into.join(skyward_ui::fmt::stamp(unix_now()?, zone));
-    skyward_files::make_folders(&folder, ownership)?;
-    let save = |name: &str, contents: &[u8]| -> Result<()> {
-        let path = folder.join(name);
-        let mut file = skyward_files::make_file(&path, ownership)?;
-        file.write_all(contents).with_context(|| format!("write {}", path.display()))?;
-        file.sync_all().with_context(|| format!("write {}", path.display()))
-    };
-    if recovery {
-        save("recovery.log", &fs::read(skyward_sys::LOG).with_context(|| format!("read {}", skyward_sys::LOG))?)?;
-        for (name, path) in [("update_engine.log", skyward_install::ENGINE_LOG), ("install-script.log", skyward_install::SCRIPT_LOG)] {
-            match fs::read(path) {
-                Ok(log) => save(name, &log)?,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e).with_context(|| format!("read {path}")),
-            }
-        }
-    }
-    if kernel {
-        save("kernel.log", skyward_sys::kernel_log()?.as_bytes())?;
-    }
-    Ok(folder)
-}
 
-/// Save `frame`, what the panel shows, as a picture named for when it was
+
+ ()
+     ().(()).()
+    let ownership = ownership(there)?;
+     ((()))
+()
+     ()
+        let path = folder.(name);
+          ()
+().((()))
+().((()))
+    
+    if recovery 
+        (().(()))
+         (, )  (), () 
+            match fs::read(path) 
+                Ok() => (name, &log)?,
+() ()
+() ().(()),
+            
+        
+    
+    if kernel 
+        (()())
+    
+    (folder)
+
+
+
 /// taken: into the gallery's screenshots where internal storage is open, as
 /// `storage` says, and otherwise into the recovery's own memory until it
 /// opens. Each is made as the system makes what it saves there.
-fn save_screenshot(frame: &Canvas, storage: bool, zone: &TimeZone) -> Result<Shot> {
-    let (folder, shot) = match storage {
-        true => (Path::new(skyward_crypto::data::SDCARD).join(SCREENSHOTS), Shot::Album),
-        false => (PathBuf::from(HELD_SCREENSHOTS), Shot::Held),
-    };
-    let there = folder.ancestors().find(|p| p.exists()).context("the root is always there")?;
+ ()
+    let (folder, shot) = match storage 
+        (().()),
+        (()),
+    
+     ().(()).()
     let ownership = ownership(there)?;
-    skyward_files::make_folders(&folder, ownership)?;
-    let path = folder.join(skyward_ui::fmt::screenshot_name(unix_ms_now()?, zone));
-    let file = skyward_files::make_file(&path, ownership)?;
-    let mut out = std::io::BufWriter::new(&file);
-    frame.write_png(&mut out).with_context(|| format!("write {}", path.display()))?;
-    out.flush().with_context(|| format!("write {}", path.display()))?;
-    drop(out);
-    file.sync_all().with_context(|| format!("write {}", path.display()))?;
-    skyward_sys::kmsg(&format!("screenshot saved as {}", path.display()))?;
-    Ok(shot)
-}
+()
+     ((()))
+     ()
+      ()
+().((()))
+().((()))
+    (out);
+().((()))
+((()))
+    (shot)
+
 
 /// Move the screenshots held while internal storage was closed into the
 /// gallery's, now that it is open: each keeps its name, and is made there
 /// as the system makes what it saves.
-fn keep_held_screenshots() -> Result<()> {
-    let held = Path::new(HELD_SCREENSHOTS);
-    let shots = match fs::read_dir(held) {
-        Ok(entries) => entries.map(|e| e.map(|e| e.path())).collect::<std::io::Result<Vec<_>>>().with_context(|| format!("read {}", held.display()))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e).with_context(|| format!("read {}", held.display())),
-    };
-    if shots.is_empty() {
-        return Ok(());
-    }
-    let album = Path::new(skyward_crypto::data::SDCARD).join(SCREENSHOTS);
-    let there = album.ancestors().find(|p| p.exists()).context("the root is always there")?;
+ ()()
+    let  = Path::new(HELD_SCREENSHOTS);
+    let  = match fs::read_dir(held) 
+()((())).().((()))
+() () (()),
+() ().((())),
+    
+    if shots.is_empty() 
+        return (());
+    
+     ().()
+     ().(()).()
     let ownership = ownership(there)?;
-    skyward_files::make_folders(&album, ownership)?;
-    let stop = std::sync::atomic::AtomicBool::new(false);
-    skyward_files::move_into(&shots, &album, skyward_files::Clash::KeepBoth, ownership, &stop, &mut |_| {})?;
-    skyward_sys::kmsg(&format!("{} screenshots held in {} moved into {}", shots.len(), held.display(), album.display()))
-}
+()
+     ()
+()
+((()()()))
 
-/// The folder backups go in and are found in, in `place`.
-fn backups_in(place: Place) -> PathBuf {
-    in_place(place, skyward_backup::FOLDER)
-}
 
-/// The backups in `place`: each folder in its backups folder, with what its
+
+ ()
+    (place, skyward_backup::FOLDER)
+
+
+
 /// manifest records or why that cannot be read. A place with no backups
 /// folder has none.
-fn backups_at(place: Place) -> Result<Vec<BackupEntry>> {
+ ()
     let folder = backups_in(place);
     let entries = match fs::read_dir(&folder) {
         Ok(entries) => entries,
@@ -1276,7 +1276,18 @@ impl<'a> Pages<'a> {
         let inputs = Inputs::open(w, h, cfg.touch.writes.clone())?;
         let started = Instant::now();
         let control = Control::open()?;
-        let haptics = cfg.haptics.as_ref().map(Haptics::open).transpose()?;
+        // A motor the configuration cannot reach leaves the pages without
+        // vibration, as one it does not describe does: the screens and the
+        // keys still work, and a phone whose motor is behind a service of its
+        // own would otherwise show nothing at all.
+        let haptics = match cfg.haptics.as_ref().map(Haptics::open) {
+            Some(Ok(haptics)) => Some(haptics),
+            Some(Err(e)) => {
+                skyward_sys::kmsg(&format!("the motor is left out: {e:#}"))?;
+                None
+            }
+            None => None,
+        };
         let backlight = Backlight::open()?;
         let first = match &request.work {
             Work::Fastboot => Screen::Fastboot,
@@ -1504,82 +1515,82 @@ impl<'a> Pages<'a> {
                 }
             }
             Work::WipeAb { package_size } => {
-                self.app.part_work_started(PartKind::Disable, true);
-                self.part_worker = Some(partwork::Worker::start(partwork::Task::Disable { package_size: *package_size })?);
-            }
-            Work::UnshareBlocks => {
-                let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
-                self.app.part_work_started(PartKind::Unshare, true);
-                self.part_worker = Some(partwork::Worker::start(partwork::Task::Unshare { slot })?);
-            }
-            // The installed system is asked for by a word, and the second by
+                ..()
+                .(( ))
+            
+            Work::UnshareBlocks => 
+                 ()()
+                ..()
+                .(())
+            
+            
             // its id.
-            Work::SwitchSystem { to } => match self.systems_worker.as_mut() {
-                Some(worker) => {
-                    self.app.switch_asked(if to == "installed" { Who::Installed } else { Who::Other });
-                    worker.send(systems::Task::SwitchNamed(to.clone()));
+   ..() 
+                Some(worker) => 
+                    ..(   )
+((()))
                     self.switch_asked = true;
-                }
+                
                 // A phone that cannot hold a second system has none to switch
                 // to, and the request is done with.
-                None => {
-                    skyward_sys::kmsg(&format!("asked to switch to the system {to:?}, which this phone cannot hold"))?;
+                
+(())
                     bcb::clear(&self.misc)?;
                     self.kept = false;
                 }
             },
             // The second system's start stopped and brought the recovery up to
             // say why; it still starts next, unless the user switches.
-            Work::SystemStopped => {
-                let why = self.request.reason.clone().unwrap_or_default();
-                skyward_sys::kmsg(&format!("the second system's start stopped: {why}"))?;
-                if self.app.state.dual_boot {
-                    self.app.system_stopped(why);
-                }
-            }
-            Work::Menu | Work::Exit | Work::Fastboot | Work::PromptWipeData | Work::Unsupported(_) => {}
-        }
+            Work::SystemStopped => 
+                 ...().()
+(())
+                if self...dual_boot 
+                    self..system_stopped(why);
+                
+            
+()
+        
         // A switch asked for finishes one cut off before itself; fastboot leaves
         // /metadata to fastbootd until the recovery's pages come up.
-        if let (Some(worker), false, false) = (self.systems_worker.as_mut(), self.switch_asked, self.fastboot) {
-            worker.send(systems::Task::Resume);
-        }
-        // The port came up with adb alone; at rest it offers file transfer
+          ((), , )(..(), ., .) 
+            worker.(systems::Task::Resume);
+        
+        
         // beside it.
-        if self.transfer.is_some()
+        if self..is_some()
             && !self.fastboot
             && !self.sideloading
-            && let Err(e) = skyward_sys::usb::switch(skyward_sys::usb::resting(), USB_TIMEOUT)
-        {
-            skyward_sys::kmsg(&format!("the port did not take file transfer: {e:#}"))?;
-            self.app.report(&format!("{e:#}"), monotonic_ms());
-        }
-        if let Some(slot) = self.info.slot {
-            let standing = skyward_vab::standing(slot)?;
-            if matches!(standing, Standing::Merging(_)) && skyward_vab::snapshots_mapped(slot)? {
-                skyward_sys::kmsg("the update's merge goes on")?;
-                self.merger = Some(merge::Merger::start(slot, false)?);
-            }
-            self.app.set_update(standing);
-        }
+ ()(())
+        
+(())
+            ..((), ())
+        
+        if let Some() = self.. 
+             ()
+            (())()
+()
+                .(())
+            
+            self..set_update(standing);
+        
         // The WLAN starts off. Without the bundle of the vendor interface's
         // libraries the supplicant does not start, and the WLAN page says why.
-        if let Some(w) = &cfg.wlan {
-            self.app.state.wlan = Some(Wlan::default());
-            let modules = cfg.modules.sources.iter().map(|s| skyward_modules::source_dir(s)).collect::<Result<Vec<_>>>()?;
-            let libraries = secure::libraries().unwrap_or_else(|e| {
-                let _ = skyward_sys::kmsg(&format!("the vendor interface's libraries are not open: {e:#}"));
-                None
-            });
-            self.wlan = Some(wlan::Worker::start(w.clone(), modules, libraries, self.servers.clone())?);
-        }
-        self.scanned_at = Instant::now();
-        self.app.state.update_server = cfg.update.is_some();
-        self.drive_at = Instant::now();
-        Ok(())
-    }
+        if let Some() = &cfg.wlan 
+            ...(())
+             ..().(()).()
+             ().(
+                 (())
 
-    /// One turn of the loop: the page is shown as it stands, the loop waits
+            )
+            .((()..()))
+        
+        self.scanned_at = Instant::now();
+        ....()
+        self.drive_at = Instant::now();
+        (())
+    
+
+    
     /// for something to happen, and what happened is taken in. What the work
     /// under way told comes first, so a touch acts on the page as it now
     /// stands.
@@ -1951,332 +1962,332 @@ impl Pages<'_> {
                     self.erase_leaves = leaves;
                 } else if cache_after && self.app.state.cache_partition {
                     ensure!(self.eraser.is_none(), "erasing is under way already");
-                    self.eraser = Some(parts_wipe(&mut self.app, vec![Step::Cache], &self.cfg.wipe.logs, false, None)?);
+                    .(( ...., ))
                     self.erase_leaves = leaves;
-                } else if leaves {
+                 else if leaves 
                     self.leave_at = Some(now + LEAVE_AFTER_MS);
-                }
-                // Rescue asked to come back is told so in misc, as
+                
+                
                 // Android's own recovery tells it.
-                if let Some((target, again)) = self.rescue_leaves.take() {
-                    if again {
-                        bcb::write(&self.misc, &bcb::Bcb { command: "boot-rescue".into(), args: Vec::new() })?;
-                    }
-                    power(target)?;
-                }
-            }
-        }
-        Ok(())
-    }
+                 ((, ))..() 
+                    if again 
+(. : .(), () )
+                    
+                    (target)?;
+                
+            
+        
+        (())
+    
 
     /// What the eraser told: its page follows it, or rescue's does, and
     /// its end is the end of what asked for it.
-    fn eraser_told(&mut self, now: u64) -> Result<()> {
-        let told = self.eraser.as_ref().map(Eraser::events).unwrap_or_default();
-        let mut erased = false;
-        for ev in told {
-            match ev {
+     ( , )()
+         ..().().()
+        let   = false;
+          
+            
                 // Rescue's page says only that erasing is under way.
-                wipe::Event::At(_) | wipe::Event::Progress(..) if self.rescue_erasing => {}
-                wipe::Event::At(step) => self.app.erase_at(part(step)),
-                wipe::Event::Progress(done, total) => self.app.erase_progress(done, total),
+()(..)  .
+()..(()),
+(, )..(),
                 // Rescue stays on: its request stays in misc, and the
                 // computer hears how erasing went.
-                wipe::Event::Ended(outcome) if self.rescue_erasing => {
-                    let said = outcome.as_ref().map_or_else(wipe::said, |_| "done".to_string());
-                    skyward_sys::kmsg(&format!("erasing for rescue ended: {said}"))?;
-                    self.installer.as_ref().context("rescue waits for erasing to end")?.wiped(outcome.is_ok());
-                    self.app.rescue_wiped(outcome.map_err(erase_stop), now);
-                    if self.app.state.data == Data::Erased {
+()  .
+                     ().(.())
+(())
+                    ..().()(())
+                    ..(())
+                     ...
                         self.closed.clear();
-                    }
-                    self.rescue_erasing = false;
+                    
+                    self. = false;
                     erased = true;
-                }
-                wipe::Event::Opened(opening) => {
-                    if let Some(mounted) = &opening.mounted {
+                
+                wipe::Event::Opened(opening) => 
+                     () 
                         log_mounted(mounted)?;
-                    }
+                    
                     self.closed = opening.closed;
-                    show_closed(&mut self.app, &self.closed)?;
-                    follow_system_zone(&mut self.app, kept_time_zone()?.as_deref(), &self.info)?;
-                }
-                wipe::Event::Ended(outcome) => {
-                    let said = outcome.as_ref().map_or_else(wipe::said, |_| "done".to_string());
-                    skyward_sys::kmsg(&format!("erasing ended: {said}"))?;
-                    // As with the phone's own recovery, the request is
-                    // done with either way, so a restart starts the
-                    // system rather than erasing again. A factory
+                    ( ..)
+                    ( ., ()().)
+                
+                wipe::Event::Ended(outcome) => 
+                     ().(.())
+(())
+                    
+                    
+                    
                     // reset done is what an update that asked for one
                     // asked, too.
                     self.done_with_request()?;
-                    if outcome.is_ok() && self.app.state.erase.reset {
-                        bcb::clear(&self.misc)?;
-                    }
-                    if outcome.is_ok() && self.erase_leaves {
+                    ().... 
+                        ::clear(&self.)?;
+                    
+                    (). 
                         self.leave_at = Some(now + LEAVE_AFTER_MS);
-                    }
-                    self.app.erase_ended(outcome.map_err(erase_stop), now);
+                    
+                    ..(())
                     // Users of a data partition erased whole have no
                     // files left to open.
-                    if self.app.state.data == Data::Erased {
+                     ...
                         self.closed.clear();
-                    }
+                    
                     erased = true;
-                }
-            }
-        }
+                
+            
+        
         // Erasing all data makes /metadata afresh, and the settings with it
         // are written there again.
-        if erased {
-            self.eraser = None;
+        if erased 
+            .
             self.keeper.remade();
-        }
-        Ok(())
-    }
+        
+        (())
+    
 
-    /// What copying, moving or deleting told; once it has ended, the
+    
     /// folder shown is read again for what the work changed.
-    fn files_told(&mut self, now: u64) -> Result<()> {
-        let told = self.worker.as_ref().map(filework::Worker::events).unwrap_or_default();
-        let mut worked = false;
-        for ev in told {
-            match ev {
-                filework::Event::Progress(p) => self.app.file_progress((p.bytes, p.total_bytes), (p.entries, p.total_entries)),
-                filework::Event::Relabeling(_) => unreachable!("work on files gives no labels"),
-                filework::Event::Ended(end) => {
-                    self.app.file_job_ended(job_end(end), now);
+    ( )()
+         ..().().()
+        let  worked = false;
+          
+            
+()..((), ()),
+()(),
+                filework::Event::Ended(end) => 
+                    ..(())
                     worked = true;
-                }
-            }
-        }
-        if worked {
+                
+            
+        
+        if worked 
             self.worker = None;
-            let folder = self.app.state.files.path.clone();
-            list(&mut self.app, folder)?;
-        }
-        Ok(())
-    }
+             .....()
+            list(& self., folder)?;
+        
+        (())
+    
 
     /// What giving the data partition's files their labels told.
-    fn relabel_told(&mut self, now: u64) {
-        let told = self.relabeler.as_ref().map(filework::Worker::events).unwrap_or_default();
-        let mut relabeled = false;
-        for ev in told {
-            match ev {
-                filework::Event::Relabeling(p) => self.app.relabel_progress(p.checked, p.total, p.changed),
-                filework::Event::Progress(_) => unreachable!("relabeling moves no bytes"),
-                filework::Event::Ended(end) => {
-                    self.app.relabel_ended(job_end(end), now);
+     relabel_told(& self, now: u64) 
+         ..().().()
+        let  relabeled = false;
+          
+            
+()..(),
+()(),
+                filework::Event::Ended(end) => 
+                    ..(())
                     relabeled = true;
-                }
-            }
-        }
-        if relabeled {
-            self.relabeler = None;
-        }
-    }
+                
+            
+        
+        if relabeled 
+            self. = None;
+        
+    
 
     /// What the work on whole partitions told.
-    fn parts_told(&mut self, now: u64) -> Result<()> {
-        let told = self.part_worker.as_ref().map(partwork::Worker::events).unwrap_or_default();
-        let mut parted = false;
-        for ev in told {
-            match ev {
-                partwork::Event::Listed(names) => self.app.part_listed(names),
-                partwork::Event::At(index) => self.app.part_at(index),
-                partwork::Event::Ended(index, item, said) => {
-                    skyward_sys::kmsg(&format!("partition work: item {index} ended as {item:?}"))?;
-                    self.app.part_ended(index, item_end(item), &said);
-                }
-                partwork::Event::Done(done) => {
-                    skyward_sys::kmsg(&format!("partition work ended: {done:?}"))?;
-                    let work = self.app.state.part_work.as_ref().context("partition work shows on its page")?;
-                    let whole = done.is_ok() && !work.items.iter().any(|(_, s)| matches!(s, ItemState::Ended(ItemEnd::Failed(_))));
-                    let data = work.items.iter().any(|(name, _)| name == DATA_PARTITION);
+     ( , )()
+         ..().().()
+        let  parted = false;
+          
+            
+()..(),
+()..(),
+(, , )
+(())
+                    ..(())
+                
+                partwork::Event::Done(done) => 
+(())
+                     ....().()
+                     ().().((, )((())))
+                     .().((, ))
                     let asked = work.asked;
                     // What the system asked for is done with either way,
                     // and the phone leaves on its own once it went
                     // through every partition.
-                    if asked {
+                    if asked 
                         self.done_with_request()?;
-                        if whole {
+                        if whole 
                             self.leave_at = Some(now + LEAVE_AFTER_MS);
-                        }
-                    }
+                        
+                    
                     // Work on the data partition leaves it closed.
-                    if data {
+                    if data 
                         self.closed.clear();
-                    }
-                    self.app.part_work_ended(done.map_err(part_stop), now);
+                    
+                    ..(())
                     parted = true;
-                }
-            }
-        }
+                
+            
+        
         // Work on whole partitions may have erased or made afresh the one
         // the settings are kept on.
-        if parted {
+        if parted 
             self.part_worker = None;
             self.keeper.remade();
-        }
-        Ok(())
-    }
+        
+        (())
+    
 
     /// What backing up or restoring told.
-    fn backup_told(&mut self, now: u64) {
-        let told = self.backuper.as_ref().map(backup::Worker::events).unwrap_or_default();
-        let mut backed = false;
-        for ev in told {
-            match ev {
-                backup::Event::Plan(plan) => self.app.backup_plan(plan),
-                backup::Event::At { item, done, of, checking } => self.app.backup_at(BackupAt { item, done, of, checking }),
-                backup::Event::Ended(end) => {
-                    self.app.backup_ended(backup_end(end), now);
+     backup_told(& self, now: u64) 
+         ..().().()
+        let  backed = false;
+          
+            
+()..(),
+..(),
+                backup::Event::Ended(end) => 
+                    ..(())
                     backed = true;
-                }
-            }
-        }
-        if backed {
+                
+            
+        
+        if backed 
             self.backuper = None;
-        }
-    }
+        
+    
 
     /// What the merge followed told.
-    fn merge_told(&mut self, now: u64) -> Result<()> {
-        let Some(m) = &self.merger else { return Ok(()) };
-        let slot = self.info.slot.context("only an A/B phone merges an update")?;
-        for ev in m.events() {
-            match ev {
-                merge::Event::Looked(look) => {
+     ( , )()
+        (m).    (()) 
+         ...()
+        for   m.() 
+            
+                merge::Event::Looked(look) => 
                     eprintln!("merge {look:?}");
-                    self.app.set_update(match look {
-                        Merge::Going(done) => Standing::Merging(done),
-                        Merge::Done | Merge::NeedsReboot => Standing::Merged,
-                        Merge::Failed(code) => Standing::Failed(code),
-                        Merge::Cancelled | Merge::Idle(_) => skyward_vab::standing(slot)?,
-                    });
-                }
-                merge::Event::Failed(why) => {
-                    skyward_sys::kmsg(&format!("the update did not merge: {why}"))?;
-                    self.app.report(&skyward_ui::fmt::merge_failed(self.app.state.lang, &why), now);
-                    self.app.set_update(skyward_vab::standing(slot)?);
-                }
-            }
-        }
-        // Merged or not, the phone's readings say where the update
+                    self..set_update(match look 
+()(),
+
+()(),
+()()
+                    )
+                
+                merge::Event::Failed(why) => 
+(())
+                    ..((...))
+                    ..(())
+                
+            
+        
+        
         // stands now.
-        if m.ended() {
-            self.merger = None;
+        if m.ended() 
+            self. = None;
             self.read_at = Instant::now();
-            read_details(self.cfg, &mut self.info, &mut self.unread.details)?;
-            self.app.refresh();
-        }
-        Ok(())
-    }
+            (. . ..)
+            self..();
+        
+        (())
+    
 
     /// What the work on the two systems told.
-    fn systems_told(&mut self, now: u64) -> Result<()> {
-        let Some(worker) = &mut self.systems_worker else { return Ok(()) };
-        for ev in worker.events() {
-            let lang = self.app.state.lang;
-            match ev {
-                systems::Event::Resumed(to) => {
-                    skyward_sys::kmsg(&format!("a switch cut off before is finished, and the {to:?} system starts next"))?;
-                    self.app.report(skyward_ui::fmt::switch_resumed(lang), now);
-                }
-                systems::Event::NotResumed(why) => {
-                    skyward_sys::kmsg(&format!("a switch cut off before is not finished: {why}"))?;
-                    self.app.report(&skyward_ui::fmt::switch_unfinished(lang, &why), now);
-                }
-                systems::Event::Switched(to) => {
-                    skyward_sys::kmsg(&format!("the {to:?} system starts next"))?;
+    ( )()
+        () .    (()) 
+          () 
+            let  = self...;
+            
+                systems::Event::Resumed(to) => 
+(())
+                    ..(())
+                
+                systems::Event::NotResumed(why) => 
+(())
+                    ..(())
+                
+                systems::Event::Switched(to) => 
+(())
                     // A switch the system asked for is done with.
-                    if self.switch_asked {
+                    if self.switch_asked 
                         self.done_with_request()?;
-                    }
+                    
                     self.switch_asked = false;
                     self.switched = true;
-                    power(Target::System)?;
-                }
-                systems::Event::Failed(why) => {
-                    skyward_sys::kmsg(&format!("work on the systems failed: {why}"))?;
-                    if self.switch_asked {
+                    (Target::System)?;
+                
+                systems::Event::Failed(why) => 
+(())
+                    if self.switch_asked 
                         self.done_with_request()?;
-                    }
+                    
                     self.switch_asked = false;
-                    self.app.systems_work_failed(&why, now);
-                }
+                    ..()
+                
                 // The page stays as it is while the phone restarts.
-                systems::Event::Read(read) => {
-                    if !self.switched {
-                        self.app.set_systems(read);
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
+                systems::Event::Read(read) => 
+                    if !self.switched 
+                        self..set_systems(read);
+                    
+                
+            
+        
+        (())
+    
 
     /// What the WLAN told; its page scans again now and then while it
     /// shows, as the stock settings do.
-    fn wlan_told(&mut self) -> Result<()> {
-        if let Some((told, traffic)) = self.wlan.as_ref().map(wlan::Worker::told) {
-            if let Some(w) = told {
-                self.app.set_wlan(w);
-            }
-            if let Some(t) = traffic {
-                self.app.set_traffic(t);
-            }
-        }
-        let wlan_on = self.app.state.wlan.as_ref().is_some_and(|w| w.power == WlanPower::On);
-        if self.app.screen() == Screen::Wlan && wlan_on && self.scanned_at.elapsed() >= SCAN_EVERY {
+     wlan_told(& self) -> Result<()> 
+         ((, ))..().() 
+            if let Some() = told 
+                self..set_wlan(w);
+            
+            if let Some() = traffic 
+                self..set_traffic(t);
+            
+        
+        ....().()
+         ..()..()
             self.scanned_at = Instant::now();
-            wlan_worker(&self.wlan)?.send(wlan::Command::Scan);
-        }
-        Ok(())
-    }
+            (.)()
+        
+        (())
+    
 
     /// Settings changed go into their file a moment after the last change,
-    /// while nothing else has /metadata: not in fastboot, whose fastbootd
-    /// may, nor while an install, a merge, erasing, a backup or work on
+    
+    
     /// whole partitions is under way.
-    fn keep_settings(&mut self, now: u64) -> Result<()> {
+    ( )()
         let metadata_busy = self.fastboot
-            || self.installer.is_some()
-            || self.merger.is_some()
-            || self.eraser.is_some()
+            || self..is_some()
+            || self..is_some()
+            || self..is_some()
             || self.backuper.is_some()
             || self.part_worker.is_some()
-            || self.systems_worker.as_ref().is_some_and(systems::Worker::busy);
+..().()
         if !metadata_busy
-            && let Some(due) = self.keeper.due(self.app.settings(), now)
-        {
-            match settings::write(&due) {
-                Ok(()) => {
-                    skyward_sys::kmsg("the settings are kept")?;
+ ()..(..())
+        
+            match settings::write(&due) 
+                (())
+()
                     self.keeper.written(due);
-                }
-                Err(e) => {
-                    skyward_sys::kmsg(&format!("the settings were not kept: {e:#}"))?;
-                    self.keeper.failed();
-                }
-            }
-        }
-        Ok(())
-    }
+                
+                ()
+(())
+                    self.keeper.();
+                
+            
+        
+        (())
+    
 
-    /// What asking the update server, and downloading the system's full
+    
     /// package, told.
-    fn updates_told(&mut self, now: u64) -> Result<()> {
-        let told = self.checker.as_ref().map(updates::Worker::events).unwrap_or_default();
-        let mut checked = false;
-        for ev in told {
-            let updates::Event::Checked(answer) = ev else { unreachable!("asking the server downloads nothing") };
-            let have = match &answer {
-                Ok(Some(release)) => have(&self.app, release),
-                _ => Have::Nothing,
-            };
-            self.app.update_checked(answer, have);
+    ( )()
+         ..().().()
+        let  checked = false;
+          
+            () () 
+            let have = match &answer 
+(())(.),
+                 => Have::Nothing,
+            
+            self..update_checked(answer, have);
             checked = true;
         }
         if checked {
@@ -2287,58 +2298,58 @@ impl Pages<'_> {
         for ev in told {
             match ev {
                 updates::Event::Progress(progress, rate) => self.app.download_progress(progress, rate),
-                updates::Event::Ended(end) => {
-                    let release = self.app.state.newest().context("a download is of the newest system")?.clone();
-                    let end = match end {
-                        updates::End::Downloaded => DownloadEnd::Downloaded,
-                        updates::End::Stopped => DownloadEnd::Stopped,
-                        updates::End::Failed(why) => DownloadEnd::Failed(why),
-                        updates::End::Updated(_) | updates::End::NotWritten(_) | updates::End::WriteFailed(..) => {
-                            unreachable!("a system's full package is only downloaded")
-                        }
-                    };
-                    skyward_sys::kmsg(&format!("downloading {} ended: {end:?}", release.name))?;
-                    let have = have(&self.app, &release);
-                    self.app.download_ended(end, have, now);
-                    fetched = true;
-                }
-                updates::Event::Checked(_) | updates::Event::SkywardChecked(_) | updates::Event::Writing { .. } => {
-                    unreachable!("a download asks nothing of its own, and writes nothing")
-                }
-            }
-        }
-        if fetched {
-            self.downloader = None;
-        }
-        Ok(())
-    }
+                updates::Event::Ended(end) => 
+                     ...().()()
+                    let end = match end 
 
-    /// What asking GitHub for Skyward's newest release, and updating to it,
+
+()(),
+()()(..)
+()
+                        
+                    
+(())
+                    let have = have(&self., &release);
+                    ..()
+                    fetched = true;
+                
+()() .. 
+()
+                
+            
+        
+        if fetched 
+            self.downloader = None;
+        
+        (())
+    
+
+    
     /// told.
-    fn skyward_told(&mut self, now: u64) -> Result<()> {
-        let told = self.skyward_checker.as_ref().map(updates::Worker::events).unwrap_or_default();
-        let mut asked = false;
-        for ev in told {
-            let updates::Event::SkywardChecked(answer) = ev else { unreachable!("asking GitHub downloads nothing") };
-            skyward_sys::kmsg(&format!("GitHub told of Skyward's newest release: {answer:?}"))?;
-            self.app.skyward_checked(answer);
+    ( )()
+         ..().().()
+        let  asked = false;
+          
+            () () 
+(())
+            self..skyward_checked(answer);
             asked = true;
-        }
-        if asked {
+        
+        if asked 
             self.skyward_checker = None;
-        }
-        let told = self.skyward_updater.as_ref().map(updates::Worker::events).unwrap_or_default();
-        let mut updated = false;
-        for ev in told {
-            match ev {
-                updates::Event::Progress(progress, rate) => self.app.skyward_progress(SkywardStage::Download(progress), rate),
-                updates::Event::Writing { done, total } => self.app.skyward_progress(SkywardStage::Write { done, total }, 0),
-                updates::Event::Ended(end) => {
-                    let end = match end {
-                        updates::End::Updated(slots) => SkywardEnd::Updated(slots),
-                        updates::End::Stopped => SkywardEnd::Stopped,
-                        updates::End::Failed(why) => SkywardEnd::Download(why),
-                        updates::End::NotWritten(why) => SkywardEnd::NotWritten(why),
+        
+        ..().().()
+        let  updated = false;
+          
+            
+(, )..(()),
+ ,  ..(, 0),
+                updates::Event::Ended(end) => 
+                    let end = match end 
+()(),
+
+()(),
+()(),
                         updates::End::WriteFailed(slots, why) => SkywardEnd::WriteFailed(slots, why),
                         updates::End::Downloaded => unreachable!("Skyward's build is written once it is downloaded"),
                     };
@@ -2349,106 +2360,106 @@ impl Pages<'_> {
                 updates::Event::Checked(_) | updates::Event::SkywardChecked(_) => unreachable!("an update asks nothing of its own"),
             }
         }
-        if updated {
+        if updated 
             self.skyward_updater = None;
-        }
-        Ok(())
-    }
+        
+(())
+    
 
     /// How opening the data partition, or a user's own files in it, ended.
-    fn decrypt_told(&mut self, now: u64) -> Result<()> {
-        let Some(ended) = self.decryptor.as_ref().and_then(Decryptor::ended) else { return Ok(()) };
+    ( )()
+        ()..().()    (()) 
         self.decryptor = None;
-        match ended {
-            decrypt::Ended::Opened(Ok(opening)) => {
-                if let Some(mounted) = &opening.mounted {
+        match ended 
+(())
+                 () 
                     log_mounted(mounted)?;
-                }
+                
                 self.closed = opening.closed;
-                show_closed(&mut self.app, &self.closed)?;
-                follow_system_zone(&mut self.app, kept_time_zone()?.as_deref(), &self.info)?;
-            }
-            decrypt::Ended::Opened(Err(why)) => {
-                skyward_sys::kmsg(&format!("the data partition stays closed: {why}"))?;
+                ( ..)
+                ( ., ()().)
+            
+            decrypt::Ended::Opened(Err(why)) => 
+(())
                 // The update the system asked for cannot be read, and
                 // is done with.
-                if self.pending.take().is_some() {
-                    let failed = skyward_install::Outcome::Failed(skyward_install::Failure::Unreadable(why.clone()));
-                    self.app.install(skyward_install::Event::Finished(failed), now);
+                if self..take().is_some() 
+                     ((()))
+                    ..(())
                     self.done_with_request()?;
-                }
-                self.app.data_failed(why);
-            }
-            decrypt::Ended::Unlocked(Ok(still)) => {
+                
+                self..(why);
+            
+(())
                 self.closed = still;
-                show_closed(&mut self.app, &self.closed)?;
-            }
-            decrypt::Ended::Unlocked(Err(why)) => {
-                skyward_sys::kmsg(&format!("what was entered did not open the user's files: {why}"))?;
-                self.app.unlock_failed(why, now);
-            }
-        }
+                ( ..)
+            
+            decrypt::Ended::Unlocked(Err(why)) => 
+(())
+                self..(why, now);
+            
+        
         // Screenshots taken while internal storage was closed go into
         // the gallery's once it opens.
-        if self.app.state.place_open(Place::Storage)
-            && let Err(e) = keep_held_screenshots()
-        {
-            let why = format!("{e:#}");
-            skyward_sys::kmsg(&format!("the screenshots held did not go into the gallery's: {why}"))?;
-            self.app.screenshots_not_kept(&why, now);
-        }
+         ...()
+            && let (e) = keep_held_screenshots()
+        
+            let why = format!();
+(())
+            ..()
+        
         // The update the system asked for starts once what holds it is
         // open; until the user whose own files hold it unlocks them,
         // its page says to.
-        if let Some(wanted) = self.pending.take() {
-            match wanted.needs {
-                Needs::User(user) if self.closed.iter().any(|c| c.user == user) => {
-                    self.app.asked_locked(user, now);
-                    self.pending = Some(wanted);
-                }
-                _ => self.installer = Some(install_asked(self.programs, &self.app, wanted)?),
-            }
-        }
-        Ok(())
-    }
+         ()..() 
+            match wanted.needs 
+()  ..().()
+                    self..asked_locked(user, now);
+                    self. = Some(wanted);
+                
+                .((..)),
+            
+        
+        (())
+    
 
     /// What the terminal's shell wrote, and its end.
-    fn shell_told(&mut self) -> Result<()> {
-        let Some(sh) = &mut self.shell else { return Ok(()) };
+    ( )()
+        () .    (()) 
         let wrote = sh.read()?;
-        if !wrote.is_empty() {
-            self.app.term_output(&wrote);
-        }
-        if let Some(status) = sh.ended()? {
+        if !wrote.is_empty() 
+            self..term_output(&wrote);
+        
+        if let Some() = sh.ended()? 
             // What it wrote last shows before its end does.
             let last = sh.read()?;
-            if !last.is_empty() {
-                self.app.term_output(&last);
-            }
-            self.app.term_ended(pty::how(status));
-            self.shell = None;
-        }
-        Ok(())
-    }
+            if !last.is_empty() 
+                self..term_output(&last);
+            
+            self..term_ended(pty::how(status));
+            self. = None;
+        
+        (())
+    
 
     /// Internal storage goes to the computer while it is open, and no
     /// erasing or installing could take it away. File transfer that does
     /// not follow, or whose service ended, stops, and the page says why.
-    fn offer_storage(&mut self, now: u64) -> Result<()> {
-        let kept = match &mut self.transfer {
-            Some(t) if !t.service.running() => Err(anyhow!("the file transfer service ended")),
-            Some(t) => {
-                let offer = self.app.state.data.storage_open() && self.eraser.is_none() && self.installer.is_none();
-                t.offer(offer, self.app.state.lang).and_then(|()| {
-                    if &t.zone != self.app.state.zone() {
-                        t.zone = self.app.state.zone().clone();
-                        t.service.set_zone(t.zone.clone())?;
-                    }
-                    Ok(())
-                })
-            }
-            None => Ok(()),
-        };
+    ( )()
+        let kept = match & self. 
+() .()(()),
+            Some() => 
+                 ....()..()..()
+(...).(()
+                    ...() 
+...().()
+.(.())
+                    
+                    (())
+                )
+            
+            (()),
+        
         if let Err(e) = kept {
             // An ended service's own error says more than its ending does.
             let why = match self.transfer.take().expect("only file transfer that runs fails").stop(!self.fastboot && !self.sideloading) {
