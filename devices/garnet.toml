@@ -50,6 +50,22 @@ partition = "modem"
 [partitions]
 mounted = ["persist"]
 
+
+# The panel hands raw frames to the host. touch_report turns them into
+# touches on the fts input device; touchsensor tells water, gloves and
+# screen protectors apart with the models in /odm/firmware.
+[[service]]
+path = "/odm/bin/touch_report"
+user = "system"
+groups = ["system", "uhid", "input"]
+capabilities = ["SYS_NICE"]
+
+[[service]]
+path = "/odm/bin/touchsensor"
+libraries = ["/odm/lib64", "/system/lib64"]
+user = "system"
+groups = ["system", "uhid", "input"]
+
 # No touch helper is set. On this phone in Android, the only process matching
 # "touch" or "thp" is vendor.xiaomi.hw.touchfeature@1.0-service; touch_report,
 # touchsensor and focal_thp, which VEND's init script defines, were not
