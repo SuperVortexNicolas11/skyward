@@ -37,6 +37,8 @@ sources = ["vendor_boot", "vendor_dlkm", "vendor"]
 # driver did not come up properly. Test whether Skyward needs the same.
 load = ["xiaomi_touch", "goodix_core", "focaltech_touch", "qcom-hv-haptics"]
 
+[touch]
+writes = [{ path = "/sys/class/touch/touch_dev/enable_touch_raw", value = "0" }]
 
 # The modem partition carries firmware the drivers and the secure world ask
 # for, as on the 17 Ultra. OFOX mounts it to decrypt.
