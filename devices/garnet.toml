@@ -54,6 +54,14 @@ mounted = ["persist"]
 # running, and the screen is a kernel input device (focaltech_ts).
 # TODO: test touch in Skyward. If it fails, look at the touch helpers.
 
+[[service]]
+path = "/vendor/bin/sh"
+args = ["/vendor/bin/init.kernel.post_boot.sh"]
+libraries = ["/system/lib64", "/vendor/lib64"]
+oneshot = true
+user = "root"
+groups = ["root", "system", "wakelock", "graphics"]
+
 # Partition names from OFOX's twrp.flags.
 [backup]
 efs = ["modemst1", "modemst2", "fsg", "fsc", "persist"]
