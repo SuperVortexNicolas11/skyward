@@ -66,7 +66,7 @@ server = "https://update.miui.com/updates/miotaV3.php"
 [stock]
 version = "OS3.0.306.0.WNRCNXM"
 package = "https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/OS3.0.306.0.WNRCNXM/garnet-ota_full-OS3.0.306.0.WNRCNXM-user-16.0-cc88fb98d2.zip"
-recovery = "0000000000000000000000000000000000000000000000000000000000000000"
+recovery = "4b779aa27204e25d983a5497b19b4efb79e8cc6399b5b9288c05957404d9f78c"
 
 # TODO: [haptics]. The kernel module is qcom-hv-haptics, but OFOX drives the
 # motor through Xiaomi's vibrator service, so the path and strengths need a
