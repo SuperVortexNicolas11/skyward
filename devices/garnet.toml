@@ -53,8 +53,6 @@ mounted = ["persist"]
 # touchsensor and focal_thp, which VEND's init script defines, were not
 # running, and the screen is a kernel input device (focaltech_ts).
 # TODO: test touch in Skyward. If it fails, look at the touch helpers.
-[logd]
-libraries = ["/mnt/system/system/lib64/libsysutils.so", "/mnt/system/system/lib64/libcap.so"]
 
 # Partition names from OFOX's twrp.flags.
 [backup]
