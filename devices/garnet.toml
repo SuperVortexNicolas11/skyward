@@ -73,6 +73,12 @@ groups = ["system", "uhid", "input"]
 # TODO: test touch in Skyward. If it fails, look at the touch helpers.
 
 [[service]]
+path = "/vendor/bin/hw/vibrator-bridge"
+libraries = ["/vendor/lib64", "/system/lib64"]
+user = "system"
+groups = ["system", "input"]
+
+[[service]]
 path = "/vendor/bin/sh"
 args = ["/vendor/bin/init.kernel.post_boot.sh"]
 libraries = ["/system/lib64", "/vendor/lib64"]
